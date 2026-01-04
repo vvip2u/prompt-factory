@@ -1,0 +1,884 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Prompt Tree Manager</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/@phosphor-icons/web"></script>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@toast-ui/editor@latest/dist/toastui-editor.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@toast-ui/editor@latest/dist/toastui-editor-dark.css">
+    <script src="https://cdn.jsdelivr.net/npm/@toast-ui/editor@latest/dist/toastui-editor-all.min.js"></script>
+    <style>
+        body { background-color: #0f172a; color: #e2e8f0; font-family: system-ui, -apple-system, sans-serif; }
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: #334155; border-radius: 3px; }
+        .prompt-font { font-family: 'Menlo', 'Monaco', 'Courier New', monospace; }
+
+        /* 树形结构样式 */
+        details > summary { list-style: none; cursor: pointer; }
+        details > summary::-webkit-details-marker { display: none; }
+        /* 旋转箭头 */
+        .tree-arrow { transition: transform 0.2s; }
+        details[open] .tree-arrow { transform: rotate(90deg); }
+
+        .active-item { background-color: #1e293b; border-right: 3px solid #3b82f6; }
+        .drop-target { background-color: rgba(30, 58, 138, 0.25); outline: 1px dashed rgba(59,130,246,0.6); }
+        .drag-ghost {
+            padding: 8px 12px;
+            border-radius: 6px;
+            background: rgba(59, 130, 246, 0.15);
+            border: 1px dashed rgba(59, 130, 246, 0.6);
+            color: #cbd5e1;
+            box-shadow: 0 8px 20px rgba(30, 64, 175, 0.35);
+            backdrop-filter: blur(6px);
+            font-size: 12px;
+            pointer-events: none;
+        }
+        .swap-src { outline: 2px dashed rgba(245, 158, 11, 0.9); background-color: rgba(245, 158, 11, 0.12); }
+        .swap-target { outline: 2px dashed rgba(59,130,246,0.95); background-color: rgba(59,130,246,0.12); }
+        .toast-overlay { position: fixed; inset: 0; background: rgba(2,6,23,0.35); backdrop-filter: blur(8px); display: flex; align-items: center; justify-content: center; z-index: 50; }
+        .toast-card { background: rgba(2,6,23,0.92); border: 1px solid #334155; border-radius: 12px; padding: 14px 18px; min-width: 260px; max-width: 460px; box-shadow: 0 10px 30px rgba(0,0,0,0.45); }
+    </style>
+</head>
+<body class="h-screen w-screen overflow-hidden flex flex-col">
+
+    <!-- 顶部 -->
+    <header class="bg-slate-800 border-b border-slate-700 h-14 px-4 flex justify-between items-center shrink-0 z-20 shadow-sm">
+        <div class="flex items-center gap-2">
+            <i class="ph ph-tree-structure text-2xl text-blue-500"></i>
+            <h1 class="font-bold text-lg tracking-wide">Prompt Manager</h1>
+        </div>
+        <button id="btn-create" class="bg-blue-600 hover:bg-blue-500 text-white px-3 py-1.5 rounded text-sm flex items-center gap-2 transition">
+            <i class="ph ph-plus-bold"></i> 新建提示词
+        </button>
+    </header>
+
+    <main class="flex-1 flex overflow-hidden">
+
+        <!-- 左侧：文件夹树 -->
+        <aside class="w-72 bg-slate-900 border-r border-slate-800 flex flex-col shrink-0">
+            <!-- 搜索 -->
+            <div class="p-3 border-b border-slate-800">
+                <input id="inp-search" type="text" placeholder="搜索提示词..."
+                       class="w-full bg-slate-800 border border-slate-700 rounded px-2 py-1.5 text-sm text-slate-200 focus:border-blue-500 outline-none placeholder-slate-500">
+            </div>
+
+            <!-- 树形容器 -->
+            <div id="tree-container" class="flex-1 overflow-y-auto p-2 select-none">
+                <!-- 动态生成的内容 -->
+            </div>
+
+            <!-- 底部：新建分类 -->
+            <div class="p-3 border-t border-slate-800 bg-slate-900">
+                <div class="flex gap-2">
+                    <input id="inp-new-cat" type="text" placeholder="新文件夹名称"
+                           class="flex-1 bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs outline-none focus:border-slate-500">
+                    <button id="btn-add-cat" class="bg-slate-700 hover:bg-slate-600 text-slate-200 px-2 py-1 rounded text-xs">
+                        <i class="ph ph-folder-plus text-lg"></i>
+                    </button>
+                </div>
+            </div>
+        </aside>
+
+        <!-- 右侧：编辑器 -->
+        <section class="flex-1 bg-slate-950 flex flex-col relative min-w-0">
+
+            <!-- 空状态 -->
+            <div id="view-empty" class="h-full flex flex-col items-center justify-center text-slate-600">
+                <i class="ph ph-folder-open text-5xl mb-3 text-slate-700"></i>
+                <p class="text-sm">选择左侧文件或新建提示词</p>
+            </div>
+
+            <!-- 编辑状态 -->
+            <div id="view-editor" class="h-full flex flex-col hidden">
+
+                <!-- 1. 顶部元数据栏 -->
+                <div class="p-5 border-b border-slate-800 bg-slate-900/30 grid gap-4">
+
+                    <!-- 标题和按钮 -->
+                    <div class="flex justify-between items-start gap-4">
+                        <div class="flex-1">
+                            <label class="block text-[10px] uppercase text-slate-500 font-bold mb-1">标题 (Title)</label>
+                            <input id="inp-title" type="text" placeholder="输入提示词标题"
+                                   class="w-full bg-transparent text-lg font-bold text-white outline-none placeholder-slate-600 border-b border-transparent focus:border-blue-900 transition-colors">
+                        </div>
+                        <div class="flex gap-2 shrink-0 pt-4">
+                            <button id="btn-delete" class="text-slate-500 hover:text-red-400 p-1.5 transition" title="删除">
+                                <i class="ph ph-trash text-xl"></i>
+                            </button>
+                            <button id="btn-save" class="bg-green-600 hover:bg-green-500 text-white px-4 py-1.5 rounded text-sm font-medium flex items-center gap-2 shadow-lg shadow-green-900/20 transition">
+                                <i class="ph ph-floppy-disk"></i> 保存
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- 分类、标签、描述 -->
+                    <div class="grid grid-cols-1 md:grid-cols-12 gap-4">
+                        <!-- 分类选择 -->
+                        <div class="md:col-span-3">
+                            <label class="block text-[10px] uppercase text-slate-500 font-bold mb-1">保存至分类 (Folder)</label>
+                            <div class="relative">
+                                <i class="ph ph-folder absolute left-2 top-2 text-slate-500"></i>
+                                <select id="sel-category" class="w-full bg-slate-900 border border-slate-700 rounded pl-8 pr-2 py-1.5 text-sm outline-none focus:border-blue-500 appearance-none text-slate-300">
+                                    <!-- 动态填充 -->
+                                </select>
+                            </div>
+                        </div>
+
+                        <!-- 标签 -->
+                        <div class="md:col-span-4">
+                            <label class="block text-[10px] uppercase text-slate-500 font-bold mb-1">标签 (Max 5)</label>
+                            <div id="tags-box" class="flex flex-wrap gap-2 mb-2"></div>
+                            <input id="tag-input" type="text" placeholder="输入标签后回车添加"
+                                   class="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1.5 text-sm outline-none focus:border-blue-500 text-slate-300">
+                            <input id="inp-tags" type="hidden">
+                        </div>
+
+                        <!-- 描述 -->
+                        <div class="md:col-span-5">
+                            <label class="block text-[10px] uppercase text-slate-500 font-bold mb-1">描述</label>
+                            <input id="inp-desc" type="text" placeholder="简要说明..."
+                                   class="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1.5 text-sm outline-none focus:border-blue-500 text-slate-300">
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 2. 编辑内容区 -->
+                <div class="flex-1 p-5 flex flex-col h-full overflow-hidden">
+                    <div class="flex justify-between items-end mb-2 shrink-0">
+                        <label class="block text-[10px] uppercase text-slate-500 font-bold">Content</label>
+                        <button id="btn-copy" class="text-xs text-blue-400 hover:text-blue-300 flex items-center gap-1 transition">
+                            <i class="ph ph-copy"></i> Copy
+                        </button>
+                    </div>
+                    <div id="md-editor" class="flex-1 w-full min-h-[320px] bg-slate-900/50 border border-slate-700 rounded overflow-hidden"></div>
+
+                    <!-- 变量栏 -->
+                    <div id="box-vars" class="mt-4 p-3 bg-slate-900 border border-slate-800 rounded hidden shrink-0">
+                        <div class="text-[10px] text-slate-500 uppercase font-bold mb-2">Detected Variables</div>
+                        <div id="list-vars" class="flex flex-wrap gap-2"></div>
+                    </div>
+                </div>
+
+            </div>
+        </section>
+    </main>
+
+    <div id="toast-overlay" class="toast-overlay hidden">
+        <div class="toast-card">
+            <div class="flex items-center gap-3">
+                <i id="toast-icon" class="ph ph-check-circle text-green-400 text-xl"></i>
+                <div id="toast-text" class="text-slate-200 text-sm"></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // API Config
+        const API_HOST = 'http://localhost:8000';
+
+        // State
+        let categories = [];
+        let prompts = [];
+        let currentPromptId = null;
+        let mdEditor = null;
+
+        // Elements
+        const el = (id) => document.getElementById(id);
+        const ui = {
+            tree: el('tree-container'),
+            viewEmpty: el('view-empty'),
+            viewEditor: el('view-editor'),
+
+            // Search & New Cat
+            search: el('inp-search'),
+            newCatInp: el('inp-new-cat'),
+            btnAddCat: el('btn-add-cat'),
+
+            // Form
+            title: el('inp-title'),
+            category: el('sel-category'),
+            tags: el('inp-tags'),
+            tagsBox: el('tags-box'),
+            tagInput: el('tag-input'),
+            desc: el('inp-desc'),
+            contentEl: el('md-editor'),
+
+            // Vars
+            varsBox: el('box-vars'),
+            varsList: el('list-vars'),
+
+            // Buttons
+            btnCreate: el('btn-create'),
+            btnSave: el('btn-save'),
+            btnDelete: el('btn-delete'),
+            btnCopy: el('btn-copy')
+        };
+        const toast = {
+            overlay: el('toast-overlay'),
+            icon: el('toast-icon'),
+            text: el('toast-text'),
+            timer: null
+        };
+
+        // --- Init ---
+        async function init() {
+            initEditor();
+            await Promise.all([fetchCategories(), fetchPrompts()]);
+            renderTree();
+        }
+
+        function showToast(message, type = 'success', duration = 1400) {
+            if (toast.timer) { clearTimeout(toast.timer); toast.timer = null; }
+            toast.text.textContent = message || '';
+            toast.icon.className = type === 'success'
+                ? 'ph ph-check-circle text-green-400 text-xl'
+                : 'ph ph-x-circle text-red-400 text-xl';
+            toast.overlay.classList.remove('hidden');
+            toast.timer = setTimeout(() => {
+                toast.overlay.classList.add('hidden');
+                toast.timer = null;
+            }, duration);
+        }
+        toast.overlay.onclick = () => { toast.overlay.classList.add('hidden'); if (toast.timer) { clearTimeout(toast.timer); toast.timer = null; } };
+
+        function loadScript(src) {
+            return new Promise((resolve, reject) => {
+                const s = document.createElement('script');
+                s.src = src;
+                s.async = true;
+                s.onload = () => resolve(true);
+                s.onerror = () => reject(false);
+                document.head.appendChild(s);
+            });
+        }
+
+        async function ensureToastUI() {
+            if (window.toastui && window.toastui.Editor) return true;
+            const sources = [
+                'https://cdn.jsdelivr.net/npm/@toast-ui/editor@latest/dist/toastui-editor-all.min.js',
+                'https://unpkg.com/@toast-ui/editor@latest/dist/toastui-editor-all.min.js'
+            ];
+            for (let i = 0; i < sources.length; i++) {
+                try {
+                    await loadScript(sources[i]);
+                    if (window.toastui && window.toastui.Editor) return true;
+                } catch {}
+            }
+            return false;
+        }
+
+        function initFallbackEditor() {
+            ui.contentEl.innerHTML = '';
+            const ta = document.createElement('textarea');
+            ta.id = 'md-fallback';
+            ta.style.width = '100%';
+            ta.style.minHeight = '320px';
+            ta.style.background = 'rgba(2,6,23,0.5)';
+            ta.style.border = '1px solid #334155';
+            ta.style.borderRadius = '6px';
+            ta.style.color = '#e2e8f0';
+            ta.style.padding = '10px';
+            ta.placeholder = 'Prompt content here... Use {{variable}} for dynamic inputs.';
+            ui.contentEl.appendChild(ta);
+            mdEditor = {
+                getMarkdown: () => ta.value || '',
+                setMarkdown: (v) => { ta.value = v || ''; }
+            };
+            ta.addEventListener('input', detectVars);
+        }
+
+        async function initEditor() {
+            if (mdEditor) return;
+            const ok = await ensureToastUI();
+            if (ok && window.toastui && window.toastui.Editor) {
+                const EditorCtor = window.toastui.Editor;
+                mdEditor = new EditorCtor({
+                    el: ui.contentEl,
+                    height: '420px',
+                    initialEditType: 'wysiwyg',
+                    previewStyle: 'vertical',
+                    theme: 'dark',
+                    placeholder: 'Prompt content here... Use {{variable}} for dynamic inputs.'
+                });
+                mdEditor.on('change', detectVars);
+            } else {
+                initFallbackEditor();
+            }
+        }
+
+        // --- Data Fetching ---
+        async function fetchCategories() {
+            try {
+                const res = await fetch(`${API_HOST}/categories/`);
+                categories = await res.json();
+                updateCategorySelect();
+            } catch (e) { console.error("Cat fetch failed", e); }
+        }
+
+        async function fetchPrompts() {
+            try {
+                const res = await fetch(`${API_HOST}/prompts/`);
+                prompts = await res.json();
+            } catch (e) { console.error("Prompt fetch failed", e); }
+        }
+
+        // --- Rendering Logic ---
+
+        function updateCategorySelect() {
+            // 填充下拉框
+            ui.category.innerHTML = categories.map(c =>
+                `<option value="${c.id}">${escapeHtml(c.name)}</option>`
+            ).join('');
+        }
+
+        function renderTree() {
+            const query = ui.search.value.toLowerCase();
+
+            // 1. 构建树结构：Map<CategoryId, Array<Prompt>>
+            const treeMap = {};
+            categories.forEach(c => treeMap[c.id] = []);
+
+            prompts.forEach(p => {
+                // 如果分类不存在(可能被删)，放入默认分类或第一个分类
+                const catId = (p.category_info && treeMap[p.category_info.id]) ? p.category_info.id : categories[0]?.id;
+                if (catId) treeMap[catId].push(p);
+            });
+
+            // 2. 过滤和生成 HTML
+            let html = '';
+
+            categories.forEach(cat => {
+                const catItems = treeMap[cat.id] || [];
+                const catItemsSorted = [...catItems].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+                // 搜索过滤
+                const filteredItems = catItemsSorted.filter(p => p.title.toLowerCase().includes(query));
+
+                // 如果有搜索词，且该分类下没匹配项，则不显示该分类（除非分类名本身匹配）
+                const catNameMatch = cat.name.toLowerCase().includes(query);
+                if (query && filteredItems.length === 0 && !catNameMatch) return;
+
+                const itemsToShow = query ? filteredItems : catItemsSorted;
+
+                // 默认展开条件：有搜索内容 或 该分类下有当前选中的Prompt
+                const hasCurrent = itemsToShow.some(p => p.id === currentPromptId);
+                const isOpen = query || hasCurrent ? 'open' : '';
+
+                html += `
+                <details class="group mb-1" ${isOpen}>
+                    <summary class="flex items-center gap-2 p-2 hover:bg-slate-800 rounded text-slate-300 text-sm font-medium select-none"
+                             ondragover="onDragOver(event)" ondrop="onDropContainer(event, '${cat.id}')"
+                             ondragenter="onDragEnter(event)" ondragleave="onDragLeave(event)">
+                        <i class="ph ph-caret-right tree-arrow text-slate-500 text-xs"></i>
+                        <i class="ph ph-folder text-yellow-600"></i>
+                        <span class="truncate">${escapeHtml(cat.name)}</span>
+                        <span class="ml-auto text-xs text-slate-600">${itemsToShow.length}</span>
+                    </summary>
+                    <div class="ml-2 pl-2 border-l border-slate-800 mt-1 space-y-0.5" data-cat-id="${cat.id}"
+                         ondragover="onDragOver(event)" ondrop="onDropContainer(event, '${cat.id}')"
+                         ondragenter="onDragEnter(event)" ondragleave="onDragLeave(event)">
+                        ${itemsToShow.map(p => `
+                            <div onclick="selectPrompt('${p.id}')"
+                                 class="flex items-center gap-2 px-3 py-2 rounded-md cursor-pointer text-sm transition-colors
+                                 ${currentPromptId === p.id ? 'active-item text-blue-200 bg-slate-800' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'}"
+                                 draggable="true"
+                                 ondragstart="onDragStart(event, '${p.id}', '${cat.id}')"
+                                 ondragend="onDragEnd(event)"
+                                 ondragover="onDragOver(event)"
+                                 ondragenter="onDragEnterItem(event, '${p.id}', '${cat.id}')"
+                                 ondragleave="onDragLeaveItem(event)"
+                                 ondrop="onDropOnItem(event, '${p.id}', '${cat.id}')"
+                                 data-prompt-id="${p.id}">
+                                <i class="ph ph-file-text ${currentPromptId === p.id ? 'text-blue-500' : 'text-slate-600'}"></i>
+                                <span class="truncate flex-1">${escapeHtml(p.title)}</span>
+                            </div>
+                        `).join('')}
+                        ${itemsToShow.length === 0 ? '<div class="px-3 py-1 text-xs text-slate-600 italic">空文件夹</div>' : ''}
+                    </div>
+                </details>
+                `;
+            });
+
+            ui.tree.innerHTML = html;
+        }
+
+        // --- Actions ---
+
+        window.selectPrompt = (id) => {
+            currentPromptId = id;
+            const p = prompts.find(x => x.id === id);
+            if (!p) return;
+
+            // Fill Form
+            ui.title.value = p.title;
+            if (mdEditor) mdEditor.setMarkdown(p.content || '');
+            ui.desc.value = p.description || '';
+            ui.tags.value = p.tags ? p.tags.join(', ') : '';
+
+            // Select Category
+            if (p.category_info) {
+                ui.category.value = p.category_info.id;
+            } else {
+                // 默认选中第一个
+                ui.category.selectedIndex = 0;
+            }
+
+            toggleEditor(true);
+            ui.btnDelete.classList.remove('hidden');
+            detectVars();
+            renderTags();
+            renderTree(); // Update active highlight
+        };
+
+        function createNew() {
+            currentPromptId = null;
+            ui.title.value = '';
+            if (!mdEditor) initEditor();
+            if (mdEditor) mdEditor.setMarkdown('');
+            ui.desc.value = '';
+            ui.tags.value = '';
+
+            // 选中默认分类 (假设名叫"默认分类"，或者直接选第一个)
+            const defaultCat = categories.find(c => c.name === '默认分类');
+            if(defaultCat) ui.category.value = defaultCat.id;
+            else ui.category.selectedIndex = 0;
+
+            toggleEditor(true);
+            ui.btnDelete.classList.add('hidden');
+            ui.varsBox.classList.add('hidden');
+            ui.title.focus();
+            pendingTags = [];
+            renderTags();
+            renderTree();
+        }
+
+        async function createCategory() {
+            const name = ui.newCatInp.value.trim();
+            if(!name) return;
+
+            try {
+                const res = await fetch(`${API_HOST}/categories/`, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ name })
+                });
+                if(res.ok) {
+                    ui.newCatInp.value = '';
+                    await fetchCategories();
+                    renderTree();
+                    // 自动切换到新分类（可选）
+                } else {
+                    alert("创建失败，可能分类名已存在");
+                }
+            } catch(e) { alert("网络错误"); }
+        }
+
+        async function savePrompt() {
+            const title = ui.title.value.trim();
+            const content = mdEditor ? mdEditor.getMarkdown() : '';
+            const catId = ui.category.value;
+
+            if(!title) return alert("标题不能为空");
+            if(!catId) return alert("请选择分类");
+
+            // 标签处理与校验
+            const tagsStr = ui.tags.value;
+            const tags = tagsStr.split(/[,，]/).map(t => t.trim()).filter(t => t);
+            if(tags.length > 5) {
+                return alert(`标签最多只能有5个，当前有${tags.length}个`);
+            }
+
+            const payload = {
+                title, content,
+                description: ui.desc.value,
+                tags: tags,
+                category_id: catId
+            };
+
+            const isUpdate = !!currentPromptId;
+            const url = isUpdate ? `${API_HOST}/prompts/${currentPromptId}` : `${API_HOST}/prompts/`;
+            const method = isUpdate ? 'PUT' : 'POST';
+
+            try {
+                ui.btnSave.textContent = '保存中...';
+                const res = await fetch(url, {
+                    method,
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify(payload)
+                });
+
+                if(res.ok) {
+                    const saved = await res.json();
+                    await fetchPrompts(); // Refresh data
+                    if(!isUpdate) currentPromptId = saved.id;
+                    renderTree();
+                    selectPrompt(currentPromptId); // Re-select to ensure state
+                    showToast('提示词保存成功', 'success');
+                } else {
+                    showToast('提示词保存失败', 'error');
+                }
+            } catch(e) { showToast('提示词保存失败', 'error'); }
+            finally {
+                ui.btnSave.innerHTML = `<i class="ph ph-floppy-disk"></i> 保存`;
+            }
+        }
+
+        async function deletePrompt() {
+            if(!confirm("确认删除？")) return;
+            try {
+                const res = await fetch(`${API_HOST}/prompts/${currentPromptId}`, { method: 'DELETE' });
+                if (res.ok) {
+                    showToast('删除提示词成功', 'success');
+                    currentPromptId = null;
+                    await fetchPrompts();
+                    toggleEditor(false);
+                    renderTree();
+                } else {
+                    showToast('删除提示词失败', 'error');
+                }
+            } catch(e) { showToast('删除提示词失败', 'error'); }
+        }
+
+        // --- Helpers ---
+        function toggleEditor(show) {
+            if(show) {
+                ui.viewEmpty.classList.add('hidden');
+                ui.viewEditor.classList.remove('hidden');
+            } else {
+                ui.viewEmpty.classList.remove('hidden');
+                ui.viewEditor.classList.add('hidden');
+            }
+        }
+
+        let pendingTags = [];
+
+        function currentTagNames() {
+            if (currentPromptId) {
+                const p = prompts.find(x => x.id === currentPromptId);
+                const names = (p && p.tags) ? p.tags : [];
+                return names;
+            }
+            return pendingTags;
+        }
+
+        function setHiddenTags(names) {
+            ui.tags.value = names.join(', ');
+        }
+
+        function renderTags() {
+            const names = currentTagNames();
+            setHiddenTags(names);
+            const p = currentPromptId ? prompts.find(x => x.id === currentPromptId) : null;
+            const infos = p && p.tag_info ? p.tag_info : [];
+            ui.tagsBox.innerHTML = names.map(n => {
+                const info = infos.find(i => i.name === n);
+                const tid = info ? info.id : '';
+                return `
+                  <span class="px-2 py-1 bg-blue-500/20 text-blue-300 border border-blue-500/30 rounded text-xs flex items-center gap-1">
+                    <span>${escapeHtml(n)}</span>
+                    <button class="text-blue-300 hover:text-blue-200" data-remove="${escapeHtml(tid || n)}" data-type="${tid ? 'existing' : 'pending'}" title="删除">
+                      <i class="ph ph-x"></i>
+                    </button>
+                  </span>
+                `;
+            }).join('');
+        }
+
+        async function attachTag(name) {
+            const trimmed = (name || '').trim();
+            if (!trimmed) return;
+            const p = prompts.find(x => x.id === currentPromptId);
+            if (!p) return;
+            const existing = (p.tags || []).map(x => x.toLowerCase());
+            if (existing.includes(trimmed.toLowerCase())) return;
+            if (existing.length >= 5) { showToast('标签最多5个', 'error'); return; }
+            try {
+                const res = await fetch(`${API_HOST}/prompts/${currentPromptId}/tags`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name: trimmed })
+                });
+                if (res.ok) {
+                    const saved = await res.json();
+                    const idx = prompts.findIndex(x => x.id === currentPromptId);
+                    if (idx >= 0) prompts[idx] = saved;
+                    renderTags();
+                    showToast('添加标签成功', 'success');
+                } else {
+                    showToast('添加标签失败', 'error');
+                }
+            } catch { showToast('添加标签失败', 'error'); }
+        }
+
+        async function detachTag(tagIdOrName, type) {
+            if (!tagIdOrName) return;
+            if (!currentPromptId || type === 'pending') {
+                pendingTags = pendingTags.filter(n => n !== tagIdOrName);
+                renderTags();
+                return;
+            }
+            try {
+                const res = await fetch(`${API_HOST}/prompts/${currentPromptId}/tags/${tagIdOrName}`, { method: 'DELETE' });
+                if (res.ok) {
+                    const saved = await res.json();
+                    const idx = prompts.findIndex(x => x.id === currentPromptId);
+                    if (idx >= 0) prompts[idx] = saved;
+                    renderTags();
+                    showToast('删除标签成功', 'success');
+                } else {
+                    showToast('删除标签失败', 'error');
+                }
+            } catch { showToast('删除标签失败', 'error'); }
+        }
+
+        function onTagInputKeydown(e) {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                const name = ui.tagInput.value.trim();
+                if (!name) return;
+                if (currentPromptId) {
+                    attachTag(name);
+                } else {
+                    const exists = pendingTags.map(x => x.toLowerCase());
+                    if (exists.includes(name.toLowerCase())) return;
+                    if (pendingTags.length >= 5) { showToast('标签最多5个', 'error'); return; }
+                    pendingTags.push(name);
+                    renderTags();
+                    showToast('添加标签', 'success');
+                }
+                ui.tagInput.value = '';
+            }
+        }
+
+        ui.tagsBox.addEventListener('click', (e) => {
+            const btn = e.target.closest('button[data-remove]');
+            if (!btn) return;
+            const idOrName = btn.getAttribute('data-remove');
+            const t = btn.getAttribute('data-type');
+            detachTag(idOrName, t);
+        });
+
+        function detectVars() {
+            const txt = mdEditor ? mdEditor.getMarkdown() : '';
+            const matches = [...new Set((txt.match(/\{\{(.*?)\}\}/g) || []).map(m => m.replace(/\{\{|\}\}/g, '')))];
+
+            if(matches.length > 0) {
+                ui.varsBox.classList.remove('hidden');
+                ui.varsList.innerHTML = matches.map(v =>
+                    `<span class="px-2 py-1 bg-purple-500/20 text-purple-300 border border-purple-500/30 rounded text-xs font-mono">{{${escapeHtml(v)}}}</span>`
+                ).join('');
+            } else {
+                ui.varsBox.classList.add('hidden');
+            }
+        }
+
+        function escapeHtml(text) {
+            if (!text) return '';
+            return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
+        }
+
+        let dragState = { promptId: null, srcCatId: null, targetPromptId: null, canceled: false };
+
+        function onDragStart(e, promptId, srcCatId) {
+            dragState.promptId = promptId;
+            dragState.srcCatId = srcCatId;
+            dragState.targetPromptId = null;
+            dragState.canceled = false;
+            e.dataTransfer.effectAllowed = 'move';
+            try { e.dataTransfer.setData('text/plain', promptId); } catch {}
+            const p = prompts.find(x => x.id === promptId);
+            const ghost = document.createElement('div');
+            ghost.className = 'drag-ghost';
+            ghost.textContent = p ? p.title : '移动';
+            document.body.appendChild(ghost);
+            ghost.style.position = 'absolute';
+            ghost.style.left = '-1000px';
+            e.dataTransfer.setDragImage(ghost, 10, 10);
+            document.addEventListener('contextmenu', handleContextMenu);
+        }
+
+        function onDragOver(e) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+        }
+
+        function onDragEnter(e) {
+            const el = e.currentTarget;
+            el.classList.add('drop-target');
+        }
+
+        function onDragLeave(e) {
+            const el = e.currentTarget;
+            el.classList.remove('drop-target');
+        }
+
+        function handleContextMenu(e) {
+            if (dragState.promptId) {
+                e.preventDefault();
+                dragState.canceled = true;
+                clearSwapClasses();
+            }
+        }
+
+        function clearSwapClasses() {
+            document.querySelectorAll('.swap-src').forEach(el => el.classList.remove('swap-src'));
+            document.querySelectorAll('.swap-target').forEach(el => el.classList.remove('swap-target'));
+        }
+
+        function onDragEnterItem(e, targetPromptId, targetCatId) {
+            const { promptId, srcCatId, canceled } = dragState;
+            if (!promptId || canceled) return;
+            if (srcCatId !== targetCatId) return;
+            dragState.targetPromptId = targetPromptId;
+            clearSwapClasses();
+            const srcEl = document.querySelector(`[data-prompt-id="${promptId}"]`);
+            const tgtEl = e.currentTarget;
+            if (srcEl) srcEl.classList.add('swap-src');
+            if (tgtEl) tgtEl.classList.add('swap-target');
+        }
+
+        function onDragLeaveItem(e) {
+            const tgtEl = e.currentTarget;
+            if (tgtEl) tgtEl.classList.remove('swap-target');
+        }
+
+        async function onDropOnItem(e, targetPromptId, targetCatId) {
+            e.preventDefault();
+            const { promptId, srcCatId } = dragState;
+            if (!promptId) return;
+            const sameCat = srcCatId === targetCatId;
+            const catList = prompts.filter(p => p.category_info && p.category_info.id === targetCatId).sort((a,b)=>(a.order??0)-(b.order??0));
+            const srcList = prompts.filter(p => p.category_info && p.category_info.id === srcCatId).sort((a,b)=>(a.order??0)-(b.order??0));
+            if (sameCat) {
+                if (dragState.canceled) { clearSwapClasses(); return; }
+                const idxA = catList.findIndex(p => p.id === promptId);
+                const idxB = catList.findIndex(p => p.id === targetPromptId);
+                if (idxA >= 0 && idxB >= 0) {
+                    const tmp = catList[idxA];
+                    catList[idxA] = catList[idxB];
+                    catList[idxB] = tmp;
+                    await persistReorder(targetCatId, catList.map(p => p.id), '提示词互换顺序');
+                }
+            } else {
+                const removeFrom = srcList;
+                const removedIndex = removeFrom.findIndex(p => p.id === promptId);
+                if (removedIndex >= 0) removeFrom.splice(removedIndex, 1);
+                const insertInto = catList;
+                const insertIndex = insertInto.findIndex(p => p.id === targetPromptId);
+                insertInto.splice(insertIndex, 0, prompts.find(p => p.id === promptId));
+                const moved = prompts.find(p => p.id === promptId);
+                const catObj = categories.find(c => c.id === targetCatId);
+                if (moved) moved.category_info = { id: targetCatId, name: catObj ? catObj.name : '' };
+                await persistMove(promptId, targetCatId, '提示词切换分组');
+                await persistReorder(srcCatId, srcList.map(p => p.id));
+                await persistReorder(targetCatId, insertInto.map(p => p.id));
+            }
+            clearSwapClasses();
+            await fetchPrompts();
+            renderTree();
+        }
+
+        async function onDropContainer(e, targetCatId) {
+            e.preventDefault();
+            const el = e.currentTarget;
+            el.classList.remove('drop-target');
+            const { promptId, srcCatId } = dragState;
+            if (!promptId) return;
+            const catList = prompts.filter(p => p.category_info && p.category_info.id === targetCatId).sort((a,b)=>(a.order??0)-(b.order??0));
+            const srcList = prompts.filter(p => p.category_info && p.category_info.id === srcCatId).sort((a,b)=>(a.order??0)-(b.order??0));
+            const sameCat = srcCatId === targetCatId;
+            if (sameCat) {
+                const idx = catList.findIndex(p => p.id === promptId);
+                if (idx >= 0) {
+                    const item = catList.splice(idx,1)[0];
+                    catList.push(item);
+                } else {
+                    catList.push(prompts.find(p => p.id === promptId));
+                }
+                await persistReorder(targetCatId, catList.map(p => p.id), '提示词顺序更新');
+            } else {
+                const srcIdx = srcList.findIndex(p => p.id === promptId);
+                if (srcIdx >= 0) srcList.splice(srcIdx,1);
+                const moved = prompts.find(p => p.id === promptId);
+                const catObj = categories.find(c => c.id === targetCatId);
+                if (moved) moved.category_info = { id: targetCatId, name: catObj ? catObj.name : '' };
+                catList.push(moved);
+                await persistMove(promptId, targetCatId, '提示词切换分组');
+                await persistReorder(srcCatId, srcList.map(p => p.id));
+                await persistReorder(targetCatId, catList.map(p => p.id));
+            }
+            await fetchPrompts();
+            renderTree();
+        }
+
+        function onDragEnd() {
+            dragState.promptId = null;
+            dragState.srcCatId = null;
+            dragState.targetPromptId = null;
+            dragState.canceled = false;
+            document.querySelectorAll('.drop-target').forEach(el => el.classList.remove('drop-target'));
+            const ghost = document.querySelector('.drag-ghost');
+            if (ghost) ghost.remove();
+            clearSwapClasses();
+            document.removeEventListener('contextmenu', handleContextMenu);
+        }
+
+        async function persistReorder(categoryId, orderedIds, label) {
+            try {
+                const res = await fetch(`${API_HOST}/prompts/reorder`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ category_id: categoryId, ordered_ids: orderedIds })
+                });
+                if (label) {
+                    if (res.ok) showToast(`${label}成功`, 'success');
+                    else showToast(`${label}失败`, 'error');
+                }
+                return res;
+            } catch (e) {
+                if (label) showToast(`${label}失败`, 'error');
+                return null;
+            }
+        }
+
+        async function persistMove(promptId, toCategoryId, label) {
+            try {
+                const res = await fetch(`${API_HOST}/prompts/${promptId}`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ category_id: toCategoryId })
+                });
+                if (label) {
+                    if (res.ok) showToast(`${label}成功`, 'success');
+                    else showToast(`${label}失败`, 'error');
+                }
+                return res;
+            } catch (e) {
+                if (label) showToast(`${label}失败`, 'error');
+                return null;
+            }
+        }
+
+        // --- Event Listeners ---
+        ui.btnCreate.onclick = createNew;
+        ui.btnAddCat.onclick = createCategory;
+        ui.btnSave.onclick = savePrompt;
+        ui.btnDelete.onclick = deletePrompt;
+        ui.search.oninput = renderTree;
+        ui.tagInput.addEventListener('keydown', onTagInputKeydown);
+
+        ui.btnCopy.onclick = () => {
+            navigator.clipboard.writeText(mdEditor ? mdEditor.getMarkdown() : '');
+            const raw = ui.btnCopy.innerHTML;
+            ui.btnCopy.innerHTML = `<i class="ph ph-check"></i> Copied`;
+            setTimeout(() => ui.btnCopy.innerHTML = raw, 1000);
+        };
+
+        // Start
+        init();
+
+    </script>
+</body>
+</html>
